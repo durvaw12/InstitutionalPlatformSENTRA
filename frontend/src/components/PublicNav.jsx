@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom';
 import { ShieldCheck } from 'lucide-react';
 import { useStore } from '../store/AppStore';
-import '../styles/landingPage.css';
+import '../styles/LandingPage.css';
 
 /** Top bar for the public pages (landing and awareness hub). `active` is 'home' or 'awareness'. */
 export default function PublicNav({ active }) {

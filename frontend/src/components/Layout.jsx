@@ -19,8 +19,15 @@ import {
 import { logout, useSession, useStore } from '../store/AppStore';
 import { Toaster } from './ui';
 export function RequireAuth() {
-  const { me } = useStore();
+  const { me, ready } = useStore();
   const loc = useLocation();
+  // The saved session is verified with the server on page load; wait for that before deciding to redirect.
+  if (!ready)
+    return (
+      <div className="card narrow" role="status" aria-live="polite">
+        <p>Loading…</p>
+      </div>
+    );
   if (!me) return <Navigate to="/login" replace state={{ from: loc.pathname + loc.search }} />;
   return <Shell />;
 }

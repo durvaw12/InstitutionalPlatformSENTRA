@@ -11,13 +11,6 @@ const localNow = () => {
   d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
   return d.toISOString().slice(0, 16);
 };
-const readFile = (file) =>
-  new Promise((res, rej) => {
-    const r = new FileReader();
-    r.onload = () => res({ name: file.name, type: file.type, size: file.size, dataUrl: String(r.result) });
-    r.onerror = () => rej(new Error('The file could not be read.'));
-    r.readAsDataURL(file);
-  });
 export default function ReportIncident() {
   useTitle('New report');
   const nav = useNavigate();
@@ -27,18 +20,14 @@ export default function ReportIncident() {
   const [errors, setErrors] = useState({});
   const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setF((p) => ({ ...p, [k]: e.target.value }));
-  async function pick(e) {
+  function pick(e) {
     const picked = e.target.files?.[0];
     e.target.value = '';
     if (!picked) return;
     if (!TYPES.includes(picked.type)) return setErrors((p) => ({ ...p, file: 'Attach a PNG, JPG, or PDF file.' }));
     if (picked.size > MAX_BYTES) return setErrors((p) => ({ ...p, file: 'The file must be 1 MB or smaller.' }));
-    try {
-      setFile(await readFile(picked));
-      setErrors((p) => ({ ...p, file: '' }));
-    } catch (err) {
-      setErrors((p) => ({ ...p, file: err.message }));
-    }
+    setFile(picked);
+    setErrors((p) => ({ ...p, file: '' }));
   }
   async function submit(ev) {
     ev.preventDefault();
@@ -108,7 +97,7 @@ export default function ReportIncident() {
             <strong>Submit anonymously</strong>
             <br />
             <span className="hint">
-              Your name will not be shown to administrators or staff. You can still track the report from your own account.
+              Your name will not be shown to administrators or staff. The report will not appear in My reports, so keep its reference ID to track it.
             </span>
           </span>
         </label>

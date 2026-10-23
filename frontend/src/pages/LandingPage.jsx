@@ -5,7 +5,7 @@ import { useTitle } from '../components/ui';
 import { telHref } from '../utils/validation';
 import PublicNav from '../components/PublicNav';
 import CampusIllustration from '../components/CampusIllustration';
-import '../styles/landingPage.css';
+import '../styles/LandingPage.css';
 export default function LandingPage() {
   useTitle('Campus incident reporting');
   const { db, me } = useStore();

@@ -1,5 +1,6 @@
+import { useEffect } from 'react';
 import { Paperclip } from 'lucide-react';
-import { canManage, reportDepartment, reporterLabel, reporterRole, useSession, visibleTimeline } from '../store/AppStore';
+import { canManage, loadReport, reportDepartment, reporterLabel, reporterRole, useSession, visibleTimeline } from '../store/AppStore';
 import PdfButton from './PdfButton';
 import ManagePanel from './ManagePanel';
 import { CopyButton, PriorityBadge, Stepper, StatusBadge, fmt } from './ui';
@@ -8,6 +9,10 @@ import '../styles/dashboard.css';
 /** Shared report screen: header, details, timeline, PDF button and the manage panel. Pages decide who may open it. */
 export default function ReportView({ report }) {
   const { db, me } = useSession();
+  // List rows come without the timeline, so fetch the full report when it opens and whenever it changes.
+  useEffect(() => {
+    loadReport(report.id).catch(() => {});
+  }, [report.id, report.updatedAt]);
   const manage = canManage(me, report);
   const handlers = db.users.filter((u) => u.active && u.role !== 'student');
   const reporter = reporterLabel(db, me, report);
@@ -62,7 +67,7 @@ export default function ReportView({ report }) {
                         style={{ maxWidth: '100%', maxHeight: 280, borderRadius: 8, display: 'block', marginBottom: 8 }}
                       />
                     )}
-                    <a href={report.attachment.dataUrl} download={report.attachment.name}>
+                    <a href={report.attachment.dataUrl} target="_blank" rel="noopener noreferrer">
                       <Paperclip size={14} aria-hidden /> {report.attachment.name}
                     </a>
                   </dd>

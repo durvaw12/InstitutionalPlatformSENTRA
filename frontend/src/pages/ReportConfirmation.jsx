@@ -10,7 +10,7 @@ export default function ReportConfirmation() {
   useTitle('Report submitted');
   const { id } = useParams();
   const { db, me } = useSession();
-  const report = db.reports.find((r) => r.id === id);
+  const report = db.reports.find((r) => r.id === id) ?? db.justSubmitted[id];
   if (!report || !isOwner(db, me, report)) return <Navigate to="/app/reports" replace />;
 
   return (
@@ -30,6 +30,12 @@ export default function ReportConfirmation() {
       </div>
       <p className="hint confirm-hint">Keep this ID. You can use it to track progress at any time.</p>
 
+      {report.anonymous && (
+        <p className="hint confirm-hint">
+          This report is anonymous, so it will not appear in My reports. Use the Track a report page with this ID to follow its status.
+        </p>
+      )}
+
       <dl className="confirm-summary">
         <dt>Category</dt>
         <dd>{report.category}</dd>
@@ -46,9 +52,11 @@ export default function ReportConfirmation() {
       </dl>
 
       <div className="confirm-actions">
-        <Link className="btn btn-primary" to={`/app/reports/${report.id}`}>
-          View report
-        </Link>
+        {!report.anonymous && (
+          <Link className="btn btn-primary" to={`/app/reports/${report.id}`}>
+            View report
+          </Link>
+        )}
         <PdfButton report={report} />
         <Link className="btn btn-ghost" to="/app/track">
           Track a report

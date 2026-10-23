@@ -11,15 +11,22 @@ export default function AdminOverview() {
   useTitle('Dashboard');
   const { db, me } = useSession();
   const all = db.reports;
-  const count = (s) => all.filter((r) => r.status === s).length;
+  // Totals come from the backend aggregation (db.dashboard); they are computed from the loaded list only until it arrives.
+  const dash = db.dashboard;
+  const count = (s) => (dash ? (dash.reportsByStatus.find((x) => x.status === s)?.count ?? 0) : all.filter((r) => r.status === s).length);
   const open = all.filter((r) => r.status !== 'Resolved');
+  const total = dash ? dash.stats.totalReports : all.length;
+  const openUnassigned = dash ? dash.stats.openUnassigned : open.filter((r) => !r.assigneeId).length;
+  const criticalOpen = dash ? dash.stats.criticalOpen : open.filter((r) => r.priority === 'Critical').length;
   const recent = all
     .slice()
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
     .slice(0, 6);
-  const byCat = CATEGORIES.map((c) => ({ c, n: all.filter((r) => r.category === c).length }))
-    .filter((x) => x.n)
-    .sort((a, b) => b.n - a.n);
+  const byCat = dash
+    ? dash.reportsByCategory.map((x) => ({ c: x.category, n: x.count })).sort((a, b) => b.n - a.n)
+    : CATEGORIES.map((c) => ({ c, n: all.filter((r) => r.category === c).length }))
+        .filter((x) => x.n)
+        .sort((a, b) => b.n - a.n);
   const max = Math.max(1, ...byCat.map((x) => x.n));
 
   return (
@@ -33,7 +40,7 @@ export default function AdminOverview() {
 
       <div className="grid">
         <Link className="stat" to="/app/admin/incidents">
-          <b>{all.length}</b>
+          <b>{total}</b>
           <span>Total incidents</span>
         </Link>
         {STATUSES.map((s) => (
@@ -43,11 +50,11 @@ export default function AdminOverview() {
           </Link>
         ))}
         <Link className="stat" to="/app/admin/incidents?assignee=none&open=1">
-          <b>{open.filter((r) => !r.assigneeId).length}</b>
+          <b>{openUnassigned}</b>
           <span>Open and unassigned</span>
         </Link>
         <Link className="stat" to="/app/admin/incidents?priority=Critical&open=1">
-          <b>{open.filter((r) => r.priority === 'Critical').length}</b>
+          <b>{criticalOpen}</b>
           <span>Critical and open</span>
         </Link>
       </div>

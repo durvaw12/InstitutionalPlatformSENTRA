@@ -1,10 +1,16 @@
 import { useSyncExternalStore } from 'react';
-import { DEPARTMENTS } from './constants';
-import { EMAIL_RE, isStrongPassword, isValidPhone } from '../utils/validation';
-const DB_KEY = 'sentra.db.v1';
-const SESSION_KEY = 'sentra.session';
-/** Access code required to create an administrator account. */
-export const ADMIN_CODE = 'SENTRA-ADMIN';
+import { api, ApiError, getToken, setToken, setUnauthorizedHandler } from './api';
+
+/**
+ * Client-side store backed by the Sentra REST API.
+ *
+ * The exports below keep the same names and shapes the pages already use (useSession, submitReport, manageReport, ...),
+ * so the components did not have to change. Server documents are converted to the shapes the UI expects:
+ *   incident.referenceId  -> report.id        incident.isAnonymous -> report.anonymous
+ *   incident.assignedTo   -> report.assigneeId  user.isActive      -> user.active
+ *   notification.message  -> notification.text  notification.isRead -> notification.read
+ * Every action calls the API and then reloads the lists, so the screen always shows what the server holds.
+ */
 export class FieldError extends Error {
   field;
   constructor(field, message) {
@@ -12,7 +18,8 @@ export class FieldError extends Error {
     this.field = field;
   }
 }
-/* ---------- state container (persisted, synced across tabs) ---------- */
+
+/** Shown to visitors until the server's list loads (and if it cannot be reached). Same content the backend seeds. */
 const defaultResources = () => [
   {
     id: 'r-policy-reporting',
@@ -80,69 +87,47 @@ const defaultResources = () => [
     body: 'If something feels unsafe, tell someone you trust or report it. You do not need proof to ask for help.',
   },
 ];
-/** Bump when the built-in helplines change. Older saved data is upgraded once on load. */
-const SEED_VERSION = 3;
 
-/** Replaces the built-in helplines in saved data with the current set; policies, tips and custom resources are kept. */
-function upgrade(d) {
-  if ((d.seedVersion ?? 1) >= SEED_VERSION) return d;
-  const helplines = defaultResources().filter((r) => r.kind === 'helpline');
-  const ids = new Set(helplines.map((r) => r.id));
-  const at = d.resources.findIndex((r) => r.id === 'r-help-emergency');
-  const rest = d.resources.filter((r) => !ids.has(r.id));
-  const insertAt = at === -1 ? rest.filter((r) => r.kind === 'policy').length : Math.min(at, rest.length);
-  const next = {
-    ...d,
-    resources: [...rest.slice(0, insertAt), ...helplines, ...rest.slice(insertAt)],
-    seedVersion: SEED_VERSION,
+/* ---------- state ---------- */
+let state = {
+  ready: false,
+  me: null,
+  users: [],
+  reports: [],
+  owners: {},
+  notifications: [],
+  resources: defaultResources(),
+  dashboard: null,
+};
+let details = {}; // full reports (with timeline), keyed by reference ID
+let submitted = {}; // reports this session just filed, kept so an anonymous report can still be shown once
+
+function compute() {
+  const reports = state.reports.map((r) => {
+    const d = details[r.id];
+    // Use the fetched timeline only if it is at least as new as the list row.
+    return d && d.updatedAt >= r.updatedAt ? { ...r, timeline: d.timeline } : r;
+  });
+  return {
+    ready: state.ready,
+    me: state.me,
+    db: {
+      users: state.users,
+      reports,
+      owners: state.owners,
+      notifications: state.notifications,
+      resources: state.resources,
+      dashboard: state.dashboard,
+      justSubmitted: submitted,
+    },
   };
-  try {
-    localStorage.setItem(DB_KEY, JSON.stringify(next));
-  } catch {
-    /* keep the upgraded copy in memory only */
-  }
-  return next;
 }
-
-function load() {
-  try {
-    const raw = localStorage.getItem(DB_KEY);
-    if (raw) return upgrade(JSON.parse(raw));
-  } catch {
-    /* fall through to a fresh database */
-  }
-  return { users: [], reports: [], owners: {}, notifications: [], resources: defaultResources(), seedVersion: SEED_VERSION };
-}
-let db = load();
-let sessionId = sessionStorage.getItem(SESSION_KEY);
-const compute = () => ({ db, me: db.users.find((u) => u.id === sessionId && u.active) ?? null });
 let snap = compute();
 const listeners = new Set();
-const emit = () => {
+function emit() {
   snap = compute();
   listeners.forEach((l) => l());
-};
-function commit(next) {
-  try {
-    localStorage.setItem(DB_KEY, JSON.stringify(next));
-  } catch {
-    throw new Error('Browser storage is full. Remove the attachment or free up space, then try again.');
-  }
-  db = next;
-  emit();
 }
-function setSession(id) {
-  sessionId = id;
-  if (id) sessionStorage.setItem(SESSION_KEY, id);
-  else sessionStorage.removeItem(SESSION_KEY);
-  emit();
-}
-window.addEventListener('storage', (e) => {
-  if (e.key === DB_KEY) {
-    db = load();
-    emit();
-  }
-});
 const subscribe = (l) => {
   listeners.add(l);
   return () => {
@@ -156,37 +141,184 @@ export function useSession() {
   if (!s.me) throw new Error('No active session');
   return { db: s.db, me: s.me };
 }
-/* ---------- helpers ---------- */
-const wait = (ms = 350) => new Promise((r) => setTimeout(r, ms));
-const now = () => new Date().toISOString();
-const uid = () => crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-async function hash(password, salt) {
-  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(salt + password));
-  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+
+/* ---------- converting API documents to the shapes the UI uses ---------- */
+const adaptUser = (u) => ({
+  id: u.id ?? String(u._id),
+  name: u.name,
+  email: u.email,
+  role: u.role,
+  department: u.department ?? '',
+  phone: u.phone ?? '',
+  active: u.isActive !== false,
+  createdAt: u.createdAt,
+  openCases: u.openCases,
+});
+
+function fileInfo(url) {
+  const name = decodeURIComponent(String(url).split('?')[0].split('/').pop() || 'attachment');
+  const ext = name.split('.').pop().toLowerCase();
+  const type = ext === 'pdf' ? 'application/pdf' : ext === 'png' ? 'image/png' : ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : 'application/octet-stream';
+  return { name, type, size: 0, dataUrl: url };
 }
-const notify = (userId, text, reportId) => ({ id: uid(), userId, at: now(), text, reportId, read: false });
-function requireUser() {
-  if (!snap.me) throw new Error('Your session has ended. Sign in again.');
-  return snap.me;
+
+const adaptTimeline = (e) => ({ id: String(e._id), at: e.at, actor: e.actor, text: e.text, status: e.status, internal: !!e.internal });
+
+function adaptReport(x) {
+  const urls = x.attachments ?? [];
+  return {
+    id: x.referenceId,
+    _id: String(x._id),
+    category: x.category,
+    occurredAt: x.occurredAt,
+    location: x.location,
+    description: x.description,
+    anonymous: !!x.isAnonymous,
+    reporterName: x.reporterName ?? null,
+    reporterRole: x.reporter?.role ?? null,
+    attachment: urls[0] ? fileInfo(urls[0]) : undefined,
+    attachments: urls,
+    status: x.status,
+    priority: x.priority,
+    assigneeId: x.assignedTo ? String(x.assignedTo) : null,
+    assigneeName: x.assigneeName ?? null,
+    department: x.assignedDepartment ?? null,
+    createdAt: x.createdAt,
+    updatedAt: x.updatedAt,
+    resolvedAt: x.resolvedAt ?? null,
+    timeline: (x.timeline ?? []).map(adaptTimeline),
+  };
 }
-function requireAdmin() {
-  const me = requireUser();
-  if (me.role !== 'administrator') throw new Error('Only administrators can do this.');
-  return me;
+
+const adaptNotification = (n, meId) => ({
+  id: String(n._id),
+  userId: meId,
+  at: n.createdAt,
+  text: n.message,
+  title: n.title,
+  // A removed report cannot be opened, so that alert carries no link.
+  reportId: n.type === 'incident_removed' ? undefined : (n.referenceId ?? undefined),
+  read: !!n.isRead,
+});
+
+/** Server errors that name an input become FieldErrors (the forms show them next to that input). */
+function toFieldError(e, map = {}) {
+  if (e instanceof ApiError && e.field) return new FieldError(map[e.field] ?? e.field, e.message);
+  return e;
 }
+
+/* ---------- loading data ---------- */
+async function loadResources() {
+  try {
+    const { resources } = await api('/resources');
+    state = { ...state, resources: resources.map((r) => ({ id: r.id, kind: r.kind, title: r.title, body: r.body, phone: r.phone ?? undefined })) };
+    emit();
+  } catch {
+    /* keep the built-in content when the list cannot be loaded (for example, not signed in) */
+  }
+}
+
+async function doRefresh() {
+  const me = state.me;
+  if (!me || !getToken()) return;
+  const admin = me.role === 'administrator';
+  const staff = me.role === 'staff';
+
+  const [notifs, primary, assigned, users, dash] = await Promise.all([
+    api('/notifications'),
+    api(admin ? '/incidents?limit=1000&sort=updated' : '/incidents/my?limit=1000'),
+    staff ? api('/incidents/assigned?limit=1000') : null,
+    admin ? api('/users') : null,
+    admin ? api('/dashboard/admin') : null,
+  ]);
+  if (!getToken()) return; // signed out while loading
+
+  const byId = new Map();
+  for (const x of [...primary.incidents, ...(assigned?.incidents ?? [])]) byId.set(x.referenceId, x);
+  const rows = [...byId.values()];
+
+  // Who filed each named report. Anonymous reports have no owner anywhere in the data.
+  const owners = {};
+  for (const x of rows) if (!x.isAnonymous && x.reporterId) owners[x.referenceId] = String(x.reporterId);
+
+  state = {
+    ...state,
+    reports: rows.map(adaptReport),
+    owners,
+    notifications: notifs.notifications.map((n) => adaptNotification(n, me.id)),
+    users: users ? users.users.map(adaptUser) : state.users,
+    dashboard: dash ?? null,
+  };
+  emit();
+}
+
+// Refreshes run one after another, so a refresh requested after an action always sees that action's result.
+let chain = Promise.resolve();
+export function refresh() {
+  chain = chain.then(doRefresh, doRefresh);
+  return chain;
+}
+const refreshQuietly = () => refresh().catch(() => {});
+
+/** Fetches one report with its full timeline (list rows do not carry it). */
+export async function loadReport(ref) {
+  const row = state.reports.find((r) => r.id === ref) ?? submitted[ref];
+  if (!row) return undefined;
+  const data = await api(`/incidents/${row._id}`);
+  const full = adaptReport(data.incident);
+  details = { ...details, [full.id]: full };
+  emit();
+  return full;
+}
+
+let timer;
+function startPolling() {
+  stopPolling();
+  timer = setInterval(() => {
+    if (document.visibilityState === 'visible') refreshQuietly();
+  }, 30000);
+}
+function stopPolling() {
+  clearInterval(timer);
+  timer = undefined;
+}
+
+function clearSession() {
+  setToken(null);
+  stopPolling();
+  state = { ...state, me: null, users: [], reports: [], owners: {}, notifications: [], dashboard: null };
+  details = {};
+  submitted = {};
+  emit();
+}
+setUnauthorizedHandler(clearSession);
+
+(async function bootstrap() {
+  loadResources();
+  if (getToken()) {
+    try {
+      const { user } = await api('/auth/me');
+      state = { ...state, me: adaptUser(user) };
+      await doRefresh();
+      loadResources();
+      startPolling();
+    } catch {
+      clearSession();
+    }
+  }
+  state = { ...state, ready: true };
+  emit();
+})();
+
 /* ---------- permissions & selectors ---------- */
-export const isOwner = (d, me, r) => d.owners[r.id] === me.id;
+// A report you just submitted counts as yours even when it is anonymous (the server keeps no link for those).
+export const isOwner = (d, me, r) => d.owners[r.id] === me.id || !!d.justSubmitted?.[r.id];
 export const canManage = (me, r) => me.role === 'administrator' || (me.role === 'staff' && r.assigneeId === me.id);
 export const canView = (d, me, r) => isOwner(d, me, r) || canManage(me, r);
-/**
- * Department handling a report = the department of the person it is assigned to.
- * Read live from the assignee, so it stays correct if they are reassigned or their department changes.
- * Returns null when nobody is assigned, or '' when the assignee has no department on file.
- */
+/** Department handling a report. Null when nobody is assigned, or '' when none is on file. */
 export function reportDepartment(d, r) {
-  if (!r.assigneeId) return null;
-  const a = d.users.find((u) => u.id === r.assigneeId);
-  return a ? (a.department ?? '').trim() : '';
+  if (!r.assigneeId && !r.department) return null;
+  return (r.department ?? '').trim();
 }
 export function scopeReports(d, me, scope) {
   if (scope === 'all') return me.role === 'administrator' ? d.reports : [];
@@ -196,290 +328,11 @@ export function scopeReports(d, me, scope) {
 /** How the reporter is described to the person viewing a report (anonymity is respected). */
 export const reporterLabel = (d, me, r) =>
   r.anonymous ? (isOwner(d, me, r) ? 'You (submitted anonymously)' : 'Anonymous') : isOwner(d, me, r) ? 'You' : r.reporterName;
-
 export const visibleTimeline = (me, r) => (canManage(me, r) ? r.timeline : r.timeline.filter((e) => !e.internal));
-export async function register(i) {
-  await wait();
-  const email = i.email.trim().toLowerCase();
-  if (db.users.some((u) => u.email === email)) throw new FieldError('email', 'An account with this email already exists.');
-  if (i.role === 'administrator' && i.adminCode?.trim() !== ADMIN_CODE)
-    throw new FieldError('adminCode', 'That administrator access code is not valid.');
-  const salt = uid();
-  const user = {
-    id: uid(),
-    name: i.name.trim(),
-    email,
-    role: i.role,
-    department: i.department.trim(),
-    salt,
-    passHash: await hash(i.password, salt),
-    active: true,
-    createdAt: now(),
-  };
-  commit({ ...db, users: [...db.users, user] });
-  // No session is started here: after sign-up the person signs in on the Sign In page.
-  return user;
-}
-export async function login(email, password) {
-  await wait();
-  const u = db.users.find((x) => x.email === email.trim().toLowerCase());
-  if (!u || u.passHash !== (await hash(password, u.salt))) throw new FieldError('password', 'Email or password is incorrect.');
-  if (!u.active) throw new FieldError('email', 'This account is deactivated. Contact an administrator.');
-  setSession(u.id);
-  return u;
-}
-export const logout = () => setSession(null);
-export async function submitReport(i) {
-  await wait();
-  const me = requireUser();
-  let id;
-  do {
-    id = `SNT-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`;
-  } while (db.reports.some((r) => r.id === id));
-  const t = now();
-  const report = {
-    id,
-    category: i.category,
-    occurredAt: i.occurredAt,
-    location: i.location.trim(),
-    description: i.description.trim(),
-    anonymous: i.anonymous,
-    reporterName: i.anonymous ? null : me.name,
-    attachment: i.attachment,
-    status: 'Pending',
-    priority: 'Medium',
-    assigneeId: null,
-    assigneeName: null,
-    createdAt: t,
-    updatedAt: t,
-    timeline: [
-      { id: uid(), at: t, actor: i.anonymous ? 'Anonymous reporter' : me.name, text: 'Report submitted', status: 'Pending' },
-    ],
-  };
-  const alerts = [
-    notify(me.id, `Report ${id} received. Keep this reference ID to track it.`, id),
-    ...db.users
-      .filter((u) => u.role === 'administrator' && u.active && u.id !== me.id)
-      .map((a) => notify(a.id, `New ${i.category.toLowerCase()} report ${id} needs review.`, id)),
-  ];
-  commit({
-    ...db,
-    reports: [report, ...db.reports],
-    owners: { ...db.owners, [id]: me.id },
-    notifications: [...alerts, ...db.notifications],
-  });
-  return id;
-}
-export async function manageReport(id, c) {
-  await wait();
-  const me = requireUser();
-  const r = db.reports.find((x) => x.id === id);
-  if (!r) throw new Error('Report not found.');
-  if (!canManage(me, r)) throw new Error('You do not have permission to update this report.');
-  const admin = me.role === 'administrator';
-  if (!admin && (c.priority || c.category || 'assigneeId' in c))
-    throw new Error('Only administrators can change category, priority, or assignment.');
-  const note = c.note?.trim() ?? '';
-  if (c.status === 'Resolved' && r.status !== 'Resolved' && (!note || c.internal)) {
-    throw new FieldError('note', 'Add a public note explaining the outcome before resolving.');
-  }
-  const t = now();
-  const next = { ...r, updatedAt: t };
-  const entries = [];
-  const alerts = [];
-  const owner = db.owners[r.id];
-  const log = (text, opts = {}) => entries.push({ id: uid(), at: t, actor: me.name, text, ...opts });
-  if (c.category && c.category !== r.category) {
-    next.category = c.category;
-    log(`Category changed to ${c.category}`, { internal: true });
-  }
-  if (c.priority && c.priority !== r.priority) {
-    next.priority = c.priority;
-    log(`Priority set to ${c.priority}`, { internal: true });
-  }
-  if ('assigneeId' in c && c.assigneeId !== r.assigneeId) {
-    const a = c.assigneeId ? db.users.find((u) => u.id === c.assigneeId && u.active) : null;
-    if (c.assigneeId && !a) throw new Error('That handler is no longer available.');
-    next.assigneeId = a?.id ?? null;
-    next.assigneeName = a?.name ?? null;
-    log(a ? `Assigned to ${a.name}${a.department ? ` (${a.department})` : ''}` : 'Assignment removed', { internal: true });
-    if (a && a.id !== me.id) alerts.push(notify(a.id, `You were assigned report ${r.id}.`, r.id));
-  }
-  if (c.status && c.status !== r.status) {
-    next.status = c.status;
-    log(`Status changed to ${c.status}`, { status: c.status });
-    if (owner && owner !== me.id)
-      alerts.push(
-        notify(owner, c.status === 'Resolved' ? `Report ${r.id} was resolved.` : `Report ${r.id} is now ${c.status}.`, r.id),
-      );
-  }
-  if (note) {
-    log(note, { internal: !!c.internal });
-    if (!c.internal && owner && owner !== me.id && !(c.status && c.status !== r.status))
-      alerts.push(notify(owner, `New update on report ${r.id}.`, r.id));
-  }
-  if (!entries.length) throw new Error('There are no changes to save.');
-  next.timeline = [...r.timeline, ...entries];
-  commit({ ...db, reports: db.reports.map((x) => (x.id === id ? next : x)), notifications: [...alerts, ...db.notifications] });
-}
-/* ---------- users, awareness hub, notifications ---------- */
-export async function updateUser(id, patch) {
-  await wait(200);
-  const me = requireAdmin();
-  if (id === me.id) throw new Error('You cannot change your own role or status.');
-  commit({ ...db, users: db.users.map((u) => (u.id === id ? { ...u, ...patch } : u)) });
-}
-/** Administrator-only. Removes a user. Reports they filed are kept; reports assigned to them become unassigned. */
-export async function deleteUser(id) {
-  await wait(200);
-  const me = requireAdmin();
-  if (id === me.id) throw new Error('You cannot delete your own account.');
-  const target = db.users.find((u) => u.id === id);
-  if (!target) throw new Error('That user no longer exists.');
-  const t = now();
-  const reports = db.reports.map((r) =>
-    r.assigneeId === id
-      ? {
-          ...r,
-          assigneeId: null,
-          assigneeName: null,
-          updatedAt: t,
-          timeline: [
-            ...r.timeline,
-            { id: uid(), at: t, actor: me.name, text: `Unassigned: ${target.name}'s account was deleted`, internal: true },
-          ],
-        }
-      : r,
-  );
-  commit({
-    ...db,
-    users: db.users.filter((u) => u.id !== id),
-    reports,
-    notifications: db.notifications.filter((n) => n.userId !== id),
-  });
-}
-/** Role (student or staff) of the person who filed a report. Null for anonymous reports, so anonymity is kept. */
-export const reporterRole = (d, r) => (r.anonymous ? null : (d.users.find((u) => u.id === d.owners[r.id])?.role ?? null));
-/** Administrator-only. Unlike `register`, this leaves the current session untouched. */
-export async function createUser(i) {
-  await wait(250);
-  requireAdmin();
-  const email = i.email.trim().toLowerCase();
-  if (db.users.some((u) => u.email === email)) throw new FieldError('email', 'A user with this email already exists.');
-  const salt = uid();
-  const user = {
-    id: uid(),
-    name: i.name.trim(),
-    email,
-    role: i.role,
-    department: i.department.trim(),
-    salt,
-    passHash: await hash(i.password, salt),
-    active: true,
-    createdAt: now(),
-  };
-  commit({ ...db, users: [...db.users, user] });
-  return user;
-}
-/** Administrator-only. Routes a reported task to a department and records it in the internal timeline. */
-export async function assignDepartment(reportId, department) {
-  await wait(250);
-  const me = requireAdmin();
-  if (!DEPARTMENTS.includes(department)) throw new Error('Choose a department from the list.');
-  const r = db.reports.find((x) => x.id === reportId);
-  if (!r) throw new Error('Report not found.');
-  if (r.status === 'Resolved') throw new Error('Resolved reports cannot be reassigned.');
-  if (r.department === department) throw new Error(`This report is already assigned to ${department}.`);
-  const t = now();
-  const entry = {
-    id: uid(),
-    at: t,
-    actor: me.name,
-    internal: true,
-    text: r.department ? `Department changed from ${r.department} to ${department}` : `Assigned to the ${department} department`,
-  };
-  const next = { ...r, department, updatedAt: t, timeline: [...r.timeline, entry] };
-  commit({ ...db, reports: db.reports.map((x) => (x.id === reportId ? next : x)) });
-}
-export async function addResource(r) {
-  await wait(200);
-  requireAdmin();
-  commit({ ...db, resources: [{ ...r, id: uid() }, ...db.resources] });
-}
-export async function removeResource(id) {
-  await wait(150);
-  requireAdmin();
-  commit({ ...db, resources: db.resources.filter((r) => r.id !== id) });
-}
-export function markRead(ids) {
-  const me = requireUser();
-  commit({
-    ...db,
-    notifications: db.notifications.map((n) => (n.userId === me.id && ids.includes(n.id) ? { ...n, read: true } : n)),
-  });
-}
-
-/* ---------- my profile ---------- */
-/** Any signed-in user. Updates basic details (name, department, optional phone). */
-export async function updateProfile(i) {
-  await wait(250);
-  const me = requireUser();
-  const name = i.name.trim();
-  const phone = (i.phone ?? '').trim();
-  if (name.length < 2) throw new FieldError('name', 'Enter your full name.');
-  if (phone && !isValidPhone(phone)) throw new FieldError('phone', 'Enter a valid phone number, e.g. +91 98765 43210.');
-  const department = me.role === 'administrator' ? (i.department ?? '').trim() : i.department.trim();
-  if (me.role !== 'administrator' && department.length < 2) throw new FieldError('department', 'Enter your department.');
-  const users = db.users.map((u) => (u.id === me.id ? { ...u, name, department, phone } : u));
-  // Keep the visible reporter name on this person's named reports in step with their new name.
-  const reports = db.reports.map((r) =>
-    db.owners[r.id] === me.id && !r.anonymous ? { ...r, reporterName: name } : r,
-  );
-  commit({ ...db, users, reports });
-}
-/** Any signed-in user. Changing the sign-in email needs the current password. */
-export async function changeEmail(newEmail, password) {
-  await wait(300);
-  const me = requireUser();
-  const email = newEmail.trim().toLowerCase();
-  if (!EMAIL_RE.test(email)) throw new FieldError('email', 'Enter a valid email address.');
-  if (email === me.email) throw new FieldError('email', 'That is already your email address.');
-  if (me.passHash !== (await hash(password, me.salt))) throw new FieldError('password', 'Your current password is incorrect.');
-  if (db.users.some((u) => u.email === email && u.id !== me.id))
-    throw new FieldError('email', 'An account with this email already exists.');
-  commit({ ...db, users: db.users.map((u) => (u.id === me.id ? { ...u, email } : u)) });
-}
-/** Any signed-in user. Needs the current password; the new one must differ and be strong. */
-export async function changePassword(current, next) {
-  await wait(300);
-  const me = requireUser();
-  if (me.passHash !== (await hash(current, me.salt))) throw new FieldError('current', 'Your current password is incorrect.');
-  if (!isStrongPassword(next)) throw new FieldError('next', 'Use at least 8 characters, with letters and a number.');
-  if (next === current) throw new FieldError('next', 'Choose a password different from your current one.');
-  const salt = uid();
-  const passHash = await hash(next, salt);
-  commit({ ...db, users: db.users.map((u) => (u.id === me.id ? { ...u, salt, passHash } : u)) });
-}
-/* ---------- admin: delete reports, per-user report totals ---------- */
-/** Administrator-only. Permanently removes a report, its ownership record and related alerts. */
-export async function deleteReport(id) {
-  await wait(250);
-  const me = requireAdmin();
-  const r = db.reports.find((x) => x.id === id);
-  if (!r) throw new Error('That report no longer exists.');
-  const owner = db.owners[id];
-  const { [id]: _removed, ...owners } = db.owners;
-  const alerts = [];
-  if (owner && owner !== me.id) alerts.push(notify(owner, `Report ${id} was removed by an administrator.`));
-  commit({
-    ...db,
-    reports: db.reports.filter((x) => x.id !== id),
-    owners,
-    notifications: [...alerts, ...db.notifications.filter((n) => n.reportId !== id)],
-  });
-}
+/** Role of the person who filed a report. Null for anonymous reports, so anonymity is kept. */
+export const reporterRole = (d, r) => (r.anonymous ? null : (r.reporterRole ?? d.users.find((u) => u.id === d.owners[r.id])?.role ?? null));
 /**
- * Reports uploaded by each user. Anonymous reports are not attributed to anyone, so they
+ * Reports filed by each user. Anonymous reports are not attributed to anyone, so they
  * are returned as a separate count and never added to a named user's total.
  */
 export function reportCounts(d) {
@@ -493,4 +346,218 @@ export function reportCounts(d) {
     }
   }
   return { byUser, anonymous };
+}
+
+/* ---------- accounts ---------- */
+export async function register(i) {
+  try {
+    const { user } = await api('/auth/register', {
+      method: 'POST',
+      body: { name: i.name, email: i.email, password: i.password, role: i.role, department: i.department },
+    });
+    // No session is started here: after sign-up the person signs in on the Sign In page.
+    return adaptUser(user);
+  } catch (e) {
+    throw toFieldError(e);
+  }
+}
+export async function login(email, password) {
+  let data;
+  try {
+    data = await api('/auth/login', { method: 'POST', body: { email, password } });
+  } catch (e) {
+    throw toFieldError(e);
+  }
+  setToken(data.token);
+  state = { ...state, me: adaptUser(data.user) };
+  await refreshQuietly();
+  loadResources();
+  startPolling();
+  emit();
+  return state.me;
+}
+export const logout = () => clearSession();
+
+/* ---------- reports ---------- */
+/** i.attachment is a File (or undefined). Returns the new reference ID. */
+export async function submitReport(i) {
+  const form = new FormData();
+  form.append('category', i.category);
+  form.append('occurredAt', new Date(i.occurredAt).toISOString());
+  form.append('location', i.location.trim());
+  form.append('description', i.description.trim());
+  form.append('isAnonymous', String(!!i.anonymous));
+  if (i.attachment) form.append('attachments', i.attachment);
+  let data;
+  try {
+    data = await api('/incidents', { method: 'POST', form });
+  } catch (e) {
+    throw toFieldError(e);
+  }
+  const report = adaptReport(data.incident);
+  submitted = { ...submitted, [report.id]: report };
+  await refreshQuietly();
+  emit();
+  return report.id;
+}
+
+/** Looks a report up by reference ID. Returns the full report, or a status-only view ({ restricted: true }) for someone else's anonymous report. */
+export async function trackReport(ref) {
+  const { incident } = await api(`/incidents/reference/${encodeURIComponent(ref)}`);
+  if (incident.restricted) {
+    return {
+      restricted: true,
+      id: incident.referenceId,
+      category: incident.category,
+      status: incident.status,
+      createdAt: incident.createdAt,
+      updatedAt: incident.updatedAt,
+    };
+  }
+  const full = adaptReport(incident);
+  details = { ...details, [full.id]: full };
+  emit();
+  return full;
+}
+
+/**
+ * c may hold: status, note, internal, and (administrators only) priority, category, assigneeId.
+ * Sent as separate calls: details, assignment, then status/note (reopening a resolved report sets the status first).
+ */
+export async function manageReport(id, c) {
+  const r = snap.db.reports.find((x) => x.id === id);
+  if (!r) throw new Error('Report not found.');
+  const admin = state.me?.role === 'administrator';
+  const note = c.note?.trim() ?? '';
+  const statusChanged = !!c.status && c.status !== r.status;
+  const calls = [];
+
+  const sendStatus = () => api(`/incidents/${r._id}/status`, { method: 'PATCH', body: { status: c.status ?? r.status, note, isInternal: !!c.internal } });
+  const sendDetails = () => {
+    const body = {};
+    if (c.category && c.category !== r.category) body.category = c.category;
+    if (c.priority && c.priority !== r.priority) body.priority = c.priority;
+    return api(`/incidents/${r._id}/details`, { method: 'PATCH', body });
+  };
+  const sendAssignment = () => api(`/incidents/${r._id}/assignment`, { method: 'PATCH', body: { assignedTo: c.assigneeId ?? null } });
+
+  const detailsChanged = admin && ((c.category && c.category !== r.category) || (c.priority && c.priority !== r.priority));
+  const assignChanged = admin && 'assigneeId' in c && (c.assigneeId ?? null) !== (r.assigneeId ?? null);
+  const reopening = r.status === 'Resolved' && statusChanged;
+
+  if (detailsChanged) calls.push(sendDetails);
+  if (reopening && (statusChanged || note)) calls.push(sendStatus);
+  if (assignChanged) calls.push(sendAssignment);
+  if (!reopening && (statusChanged || note)) calls.push(sendStatus);
+
+  if (!calls.length) throw new Error('There are no changes to save.');
+  try {
+    for (const call of calls) await call();
+  } catch (e) {
+    await refreshQuietly();
+    throw toFieldError(e);
+  }
+  await refreshQuietly();
+  await loadReport(r.id).catch(() => {});
+}
+
+/** Administrator-only. Routes a report to a department without naming a person. */
+export async function assignDepartment(reportId, department) {
+  const r = snap.db.reports.find((x) => x.id === reportId);
+  if (!r) throw new Error('Report not found.');
+  await api(`/incidents/${r._id}/assignment`, { method: 'PATCH', body: { assignedDepartment: department } });
+  await refreshQuietly();
+}
+
+/** Administrator-only. Permanently removes a report, its responses, its alerts and its uploaded file. */
+export async function deleteReport(id) {
+  const r = snap.db.reports.find((x) => x.id === id);
+  if (!r) throw new Error('That report no longer exists.');
+  await api(`/incidents/${r._id}`, { method: 'DELETE' });
+  await refreshQuietly();
+}
+
+/* ---------- users (administrator) ---------- */
+export async function updateUser(id, patch) {
+  try {
+    const body = {};
+    if ('role' in patch) body.role = patch.role;
+    if (Object.keys(body).length) await api(`/users/${id}`, { method: 'PATCH', body });
+    if ('active' in patch) await api(`/users/${id}/status`, { method: 'PATCH', body: { isActive: patch.active } });
+  } finally {
+    await refreshQuietly();
+  }
+}
+export async function deleteUser(id) {
+  try {
+    await api(`/users/${id}`, { method: 'DELETE' });
+  } finally {
+    await refreshQuietly();
+  }
+}
+/** Unlike `register`, this leaves the current session untouched. */
+export async function createUser(i) {
+  try {
+    const { user } = await api('/users', {
+      method: 'POST',
+      body: { name: i.name, email: i.email, password: i.password, role: i.role, department: i.department },
+    });
+    await refreshQuietly();
+    return adaptUser(user);
+  } catch (e) {
+    throw toFieldError(e);
+  }
+}
+
+/* ---------- awareness hub ---------- */
+export async function addResource(r) {
+  await api('/resources', { method: 'POST', body: r });
+  await loadResources();
+}
+export async function removeResource(id) {
+  await api(`/resources/${id}`, { method: 'DELETE' });
+  await loadResources();
+}
+
+/* ---------- notifications ---------- */
+export function markRead(ids) {
+  if (!state.me || !ids.length) return;
+  const set = new Set(ids);
+  state = { ...state, notifications: state.notifications.map((n) => (set.has(n.id) ? { ...n, read: true } : n)) };
+  emit();
+  const request =
+    ids.length > 1
+      ? api('/notifications/read-all', { method: 'PATCH' })
+      : api(`/notifications/${ids[0]}/read`, { method: 'PATCH' });
+  request.catch(refreshQuietly);
+}
+
+/* ---------- my profile ---------- */
+export async function updateProfile(i) {
+  let data;
+  try {
+    data = await api('/auth/profile', { method: 'PATCH', body: { name: i.name, department: i.department ?? '', phone: i.phone ?? '' } });
+  } catch (e) {
+    throw toFieldError(e);
+  }
+  state = { ...state, me: adaptUser(data.user) };
+  emit();
+  await refreshQuietly();
+}
+export async function changeEmail(newEmail, password) {
+  let data;
+  try {
+    data = await api('/auth/email', { method: 'PATCH', body: { email: newEmail, password } });
+  } catch (e) {
+    throw toFieldError(e);
+  }
+  state = { ...state, me: adaptUser(data.user) };
+  emit();
+}
+export async function changePassword(current, next) {
+  try {
+    await api('/auth/password', { method: 'PATCH', body: { currentPassword: current, newPassword: next } });
+  } catch (e) {
+    throw toFieldError(e, { currentPassword: 'current', newPassword: 'next' });
+  }
 }

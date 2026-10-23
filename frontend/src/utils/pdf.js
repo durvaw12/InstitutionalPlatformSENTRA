@@ -93,7 +93,7 @@ export function downloadReportPdf(report, o) {
   y += 6;
   if (report.attachment) {
     section('Attachment');
-    row('File', `${report.attachment.name} (${Math.ceil(report.attachment.size / 1024)} KB)`);
+    row('File', report.attachment.size ? `${report.attachment.name} (${Math.ceil(report.attachment.size / 1024)} KB)` : report.attachment.name);
     const t = report.attachment.type;
     if (t === 'image/png' || t === 'image/jpeg') {
       try {

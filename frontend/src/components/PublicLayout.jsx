@@ -1,5 +1,5 @@
 import PublicNav from './PublicNav';
-import '../styles/landingPage.css';
+import '../styles/LandingPage.css';
 
 /** Wraps a page in the public top bar so visitors can read it without signing in. */
 export default function PublicLayout({ active, children }) {

@@ -11,7 +11,7 @@ export default function AuthForm({ mode }) {
   const { me } = useStore();
   const nav = useNavigate();
   const from = useLocation().state?.from ?? '/app';
-  const [f, setF] = useState({ name: '', email: '', password: '', confirm: '', department: '', adminCode: '' });
+  const [f, setF] = useState({ name: '', email: '', password: '', confirm: '', department: '' });
   const [role, setRole] = useState('student');
   const [errors, setErrors] = useState({});
   const [busy, setBusy] = useState(false);
@@ -25,8 +25,7 @@ export default function AuthForm({ mode }) {
       if (f.password.length < 8 || !/\d/.test(f.password) || !/[a-zA-Z]/.test(f.password))
         e.password = 'Use at least 8 characters, with letters and a number.';
       if (f.confirm !== f.password) e.confirm = 'Passwords do not match.';
-      if (role !== 'administrator' && !f.department.trim()) e.department = 'Enter your department.';
-      if (role === 'administrator' && !f.adminCode.trim()) e.adminCode = 'Enter the administrator access code.';
+      if (!f.department.trim()) e.department = 'Enter your department.';
     } else if (!f.password) e.password = 'Enter your password.';
     return e;
   }
@@ -44,7 +43,6 @@ export default function AuthForm({ mode }) {
           password: f.password,
           role,
           department: f.department,
-          adminCode: f.adminCode,
         });
         toast('Account created. Please sign in.');
         setBusy(false);
@@ -68,7 +66,7 @@ export default function AuthForm({ mode }) {
       </p>
       <form className="card" onSubmit={submit} noValidate>
         <h1>{signup ? 'Create your account' : 'Sign in'}</h1>
-        <p className="hint">{signup ? 'Choose the role that matches you on campus.' : 'Use the email you registered with.'}</p>
+        <p className="hint">{signup ? 'Choose the role that matches you on campus. Administrator accounts are created by an existing administrator.' : 'Use the email you registered with.'}</p>
         {errors.form && (
           <div className="alert" role="alert">
             {errors.form}
@@ -77,7 +75,7 @@ export default function AuthForm({ mode }) {
         {signup && (
           <fieldset className="roles">
             <legend>Role</legend>
-            {['student', 'staff', 'administrator'].map((r) => (
+            {['student', 'staff'].map((r) => (
               <label key={r}>
                 <input type="radio" name="role" value={r} checked={role === r} onChange={() => setRole(r)} />
                 {r}
@@ -109,20 +107,9 @@ export default function AuthForm({ mode }) {
             <Field id="confirm" label="Confirm password" error={errors.confirm}>
               {(p) => <input {...p} type="password" autoComplete="new-password" value={f.confirm} onChange={set('confirm')} />}
             </Field>
-            {role !== 'administrator' ? (
-              <Field id="department" label="Department" error={errors.department}>
-                {(p) => <input {...p} value={f.department} onChange={set('department')} />}
-              </Field>
-            ) : (
-              <Field
-                id="adminCode"
-                label="Administrator access code"
-                error={errors.adminCode}
-                hint="Provided by your institution's IT office."
-              >
-                {(p) => <input {...p} value={f.adminCode} onChange={set('adminCode')} autoComplete="off" />}
-              </Field>
-            )}
+            <Field id="department" label="Department" error={errors.department}>
+              {(p) => <input {...p} value={f.department} onChange={set('department')} />}
+            </Field>
           </>
         )}
         <Button type="submit" loading={busy} style={{ width: '100%' }}>

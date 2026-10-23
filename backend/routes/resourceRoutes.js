@@ -6,9 +6,9 @@ const { validateObjectId } = require('../middleware/validateObjectId');
 
 const router = express.Router();
 router.param('id', validateObjectId);
-router.use(protect);
-
 router.get('/', listResources);
+
+router.use(protect);
 router.post('/', authorize('administrator'), createResource);
 router.delete('/:id', authorize('administrator'), deleteResource);
 
