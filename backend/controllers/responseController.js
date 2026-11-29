@@ -3,7 +3,7 @@ const { collections } = require('../config/db');
 const asyncHandler = require('../utils/asyncHandler');
 const ApiError = require('../utils/ApiError');
 const { RESPONSE_TYPES } = require('../utils/constants');
-const { loadIncidentById, timelineEntry } = require('../utils/incidentHelpers');
+const { getReporterIds, loadIncidentById, timelineEntry } = require('../utils/incidentHelpers');
 const { notifyUsers } = require('../utils/notify');
 const { serializeResponses } = require('../utils/serializers');
 const { asString, parseBool } = require('../utils/validators');
@@ -62,7 +62,7 @@ const addResponse = asyncHandler(async (req, res) => {
   const resolved = type === 'resolution';
   const base = { incidentId: incident._id, referenceId: incident.referenceId };
   if (!isInternal) {
-    await notifyUsers([incident.reporterId], {
+    await notifyUsers(await getReporterIds(incident), {
       ...base,
       type: resolved ? 'resolution' : 'response',
       title: resolved ? 'Report resolved' : 'New update on your report',

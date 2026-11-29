@@ -4,7 +4,6 @@ const { ObjectId } = require('mongodb');
 const { collections } = require('../config/db');
 const asyncHandler = require('../utils/asyncHandler');
 const ApiError = require('../utils/ApiError');
-const { PUBLIC_ROLES } = require('../utils/constants');
 const { asString, isStrongPassword, validateUserFields, validationError } = require('../utils/validators');
 const { publicUser } = require('../utils/serializers');
 
@@ -21,17 +20,14 @@ function signToken(user) {
   });
 }
 
-// POST /api/auth/register  (public; student or staff only)
+// POST /api/auth/register  (public; always creates a student)
 const register = asyncHandler(async (req, res) => {
   const body = req.body || {};
-  const requested = body.role === undefined || body.role === '' ? 'student' : asString(body.role).toLowerCase();
+  // Public signup always creates a student. Any "role" sent by the client is ignored.
+  // Staff and administrator accounts are created by an administrator via POST /api/users.
+  const role = 'student';
 
-  if (requested === 'administrator') {
-    throw new ApiError(403, 'Administrator accounts cannot be created through public registration.', { field: 'role' });
-  }
-  if (!PUBLIC_ROLES.includes(requested)) throw new ApiError(400, 'Choose student or staff as your role.', { field: 'role' });
-
-  const { errors, clean } = validateUserFields(body, { role: requested, require: ['name', 'email', 'password', 'department'] });
+  const { errors, clean } = validateUserFields(body, { role, require: ['name', 'email', 'password', 'department'] });
   if (Object.keys(errors).length) throw validationError(errors);
 
   const users = collections.users();
@@ -44,7 +40,7 @@ const register = asyncHandler(async (req, res) => {
     name: clean.name,
     email: clean.email,
     passwordHash: await bcrypt.hash(clean.password, SALT_ROUNDS),
-    role: requested,
+    role,
     department: clean.department,
     phone: clean.phone ?? null,
     isActive: true,

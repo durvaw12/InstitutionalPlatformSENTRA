@@ -32,7 +32,7 @@ export default function ReportConfirmation() {
 
       {report.anonymous && (
         <p className="hint confirm-hint">
-          This report is anonymous, so it will not appear in My reports. Use the Track a report page with this ID to follow its status.
+          This report is anonymous: administrators and staff cannot see who filed it. You can still follow it in My reports and Notifications, or with this ID on the Track a report page.
         </p>
       )}
 

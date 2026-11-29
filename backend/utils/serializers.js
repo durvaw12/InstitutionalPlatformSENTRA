@@ -38,7 +38,7 @@ function personRef(map, id) {
     : { _id: id, id: String(id), name: 'Deleted user', role: null, department: null };
 }
 
-function shapeIncident(incident, viewer, usersMap, { withTimeline = true, asSubmitter = false } = {}) {
+function shapeIncident(incident, viewer, usersMap, { withTimeline = true, asSubmitter = false, ownedAnon = new Set() } = {}) {
   const access = accessFor(viewer, incident);
   const handler = access.canManage;
   const anonymous = !!incident.isAnonymous;
@@ -69,7 +69,7 @@ function shapeIncident(incident, viewer, usersMap, { withTimeline = true, asSubm
     createdAt: incident.createdAt,
     updatedAt: incident.updatedAt,
     resolvedAt: incident.resolvedAt ?? null,
-    isOwner: access.isOwner || asSubmitter,
+    isOwner: access.isOwner || asSubmitter || ownedAnon.has(String(incident._id)),
     canManage: handler,
   };
   if (withTimeline) {
@@ -87,7 +87,18 @@ async function serializeIncidents(incidents, viewer, opts = {}) {
     if (i.assignedTo) ids.push(i.assignedTo);
   }
   const map = await loadUsersMap(ids);
-  return incidents.map((i) => shapeIncident(i, viewer, map, opts));
+
+  // Which anonymous reports in this list did the viewer themselves file? Only the viewer's own links are read.
+  let ownedAnon = new Set();
+  const anonIds = incidents.filter((i) => i.isAnonymous).map((i) => i._id);
+  if (anonIds.length && viewer && viewer.role !== 'administrator') {
+    const links = await collections
+      .anonymousLinks()
+      .find({ userId: viewer._id, incidentId: { $in: anonIds } }, { projection: { incidentId: 1 } })
+      .toArray();
+    ownedAnon = new Set(links.map((l) => String(l.incidentId)));
+  }
+  return incidents.map((i) => shapeIncident(i, viewer, map, { ...opts, ownedAnon }));
 }
 
 async function serializeIncident(incident, viewer, opts = {}) {

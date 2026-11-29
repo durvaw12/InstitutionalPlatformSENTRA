@@ -21,9 +21,12 @@ async function uploadFiles(files = []) {
   const urls = results.filter((r) => r.status === 'fulfilled').map((r) => r.value.secure_url);
   const failed = results.find((r) => r.status === 'rejected');
   if (failed) {
-    console.error('Cloudinary upload failed:', failed.reason?.message || failed.reason);
+    const reason = failed.reason?.message || String(failed.reason);
+    console.error('Cloudinary upload failed:', failed.reason?.http_code ?? '', reason);
     await destroyByUrls(urls);
-    throw new ApiError(502, 'The attachment could not be uploaded. Please try again.', { field: 'file' });
+    // The real reason is shown only outside production, to make setup problems easy to spot.
+    const detail = process.env.NODE_ENV === 'production' ? '' : ` (${reason})`;
+    throw new ApiError(502, `The attachment could not be uploaded. Please try again.${detail}`, { field: 'file' });
   }
   return urls;
 }

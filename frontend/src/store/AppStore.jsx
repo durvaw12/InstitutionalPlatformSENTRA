@@ -239,7 +239,11 @@ async function doRefresh() {
 
   // Who filed each named report. Anonymous reports have no owner anywhere in the data.
   const owners = {};
-  for (const x of rows) if (!x.isAnonymous && x.reporterId) owners[x.referenceId] = String(x.reporterId);
+  for (const x of rows) {
+    if (!x.isAnonymous && x.reporterId) owners[x.referenceId] = String(x.reporterId);
+    // The server marks an anonymous report as mine only for the person who filed it.
+    else if (x.isAnonymous && x.isOwner) owners[x.referenceId] = me.id;
+  }
 
   state = {
     ...state,
@@ -353,7 +357,7 @@ export async function register(i) {
   try {
     const { user } = await api('/auth/register', {
       method: 'POST',
-      body: { name: i.name, email: i.email, password: i.password, role: i.role, department: i.department },
+      body: { name: i.name, email: i.email, password: i.password, department: i.department },
     });
     // No session is started here: after sign-up the person signs in on the Sign In page.
     return adaptUser(user);

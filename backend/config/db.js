@@ -16,6 +16,8 @@ const collections = {
   notifications: () => getDb().collection('notifications'),
   resources: () => getDb().collection('resources'),
   counters: () => getDb().collection('counters'),
+  // Private owner links for anonymous reports. Never returned by any API except as a yes/no "is this mine" for the owner.
+  anonymousLinks: () => getDb().collection('anonymousLinks'),
 };
 
 async function createIndexes(db) {
@@ -41,6 +43,10 @@ async function createIndexes(db) {
       { key: { userId: 1, createdAt: -1 }, name: 'user_createdAt' },
       { key: { userId: 1, isRead: 1 }, name: 'user_isRead' },
       { key: { incidentId: 1 }, name: 'incidentId' },
+    ]),
+    db.collection('anonymousLinks').createIndexes([
+      { key: { incidentId: 1 }, name: 'uniq_incidentId', unique: true },
+      { key: { userId: 1 }, name: 'userId' },
     ]),
     db.collection('resources').createIndexes([{ key: { kind: 1, createdAt: -1 }, name: 'kind_createdAt' }]),
   ]);

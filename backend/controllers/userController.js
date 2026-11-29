@@ -195,6 +195,7 @@ const deleteUser = asyncHandler(async (req, res) => {
 
   await unassignIncidentsOf(id, req.user, `Unassigned: ${target.name}'s account was deleted`);
   await collections.notifications().deleteMany({ userId: id });
+  await collections.anonymousLinks().deleteMany({ userId: id });
   await collections.users().deleteOne({ _id: id });
   res.json({ success: true, message: `${target.name} was deleted.` });
 });

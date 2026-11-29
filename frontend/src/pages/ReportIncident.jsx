@@ -97,7 +97,7 @@ export default function ReportIncident() {
             <strong>Submit anonymously</strong>
             <br />
             <span className="hint">
-              Your name will not be shown to administrators or staff. The report will not appear in My reports, so keep its reference ID to track it.
+              Your name will not be shown to administrators or staff. You will still see this report in My reports and get alerts when it is updated or resolved.
             </span>
           </span>
         </label>

@@ -15,6 +15,7 @@ if (!process.env.CLOUDINARY_CLOUD_NAME || !process.env.CLOUDINARY_API_KEY || !pr
 
 const app = require('./app');
 const { connectDB, closeDB } = require('./config/db');
+const cloudinary = require('./config/cloudinary');
 const { seedAdmin } = require('./scripts/seedAdmin');
 const { seedResources } = require('./scripts/seedResources');
 
@@ -22,6 +23,14 @@ const PORT = Number(process.env.PORT) || 5000;
 
 async function start() {
   await connectDB();
+
+  // Startup check (does not stop the server): says clearly in this terminal whether file uploads can work.
+  if (process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY && process.env.CLOUDINARY_API_SECRET) {
+    cloudinary.api
+      .ping()
+      .then(() => console.log('Cloudinary connected: attachment uploads should work.'))
+      .catch((err) => console.error('Cloudinary check FAILED. Uploads will not work:', err?.error?.message || err?.message || err));
+  }
 
   if (process.env.SEED_ADMIN_ON_START !== 'false') {
     try {

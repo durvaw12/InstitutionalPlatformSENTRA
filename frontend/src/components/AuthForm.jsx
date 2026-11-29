@@ -5,6 +5,15 @@ import { FieldError, login, register, useStore } from '../store/AppStore';
 import { Button, Field, toast, useTitle } from '../components/ui';
 import '../styles/loginPage.css';
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+/** Sends the person back to the page they came from, unless their role is not allowed to open it. */
+function landingFor(role, from) {
+  const path = (from || '/app').split('?')[0];
+  const blocked =
+    (role !== 'administrator' && path.startsWith('/app/admin')) ||
+    (role !== 'staff' && path === '/app/assigned') ||
+    (role === 'administrator' && (path.startsWith('/app/report/') || path === '/app/reports' || path === '/app/track'));
+  return blocked ? '/app' : from || '/app';
+}
 export default function AuthForm({ mode }) {
   const signup = mode === 'signup';
   useTitle(signup ? 'Create account' : 'Sign in');
@@ -12,11 +21,10 @@ export default function AuthForm({ mode }) {
   const nav = useNavigate();
   const from = useLocation().state?.from ?? '/app';
   const [f, setF] = useState({ name: '', email: '', password: '', confirm: '', department: '' });
-  const [role, setRole] = useState('student');
   const [errors, setErrors] = useState({});
   const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setF((p) => ({ ...p, [k]: e.target.value }));
-  if (me && !busy) return <Navigate to={from} replace />;
+  if (me && !busy) return <Navigate to={landingFor(me.role, from)} replace />;
   function validate() {
     const e = {};
     if (signup && f.name.trim().length < 2) e.name = 'Enter your full name.';
@@ -41,7 +49,6 @@ export default function AuthForm({ mode }) {
           name: f.name,
           email: f.email,
           password: f.password,
-          role,
           department: f.department,
         });
         toast('Account created. Please sign in.');
@@ -49,8 +56,8 @@ export default function AuthForm({ mode }) {
         nav('/login', { replace: true });
         return;
       }
-      await login(f.email, f.password);
-      nav(from, { replace: true });
+      const user = await login(f.email, f.password);
+      nav(landingFor(user.role, from), { replace: true });
     } catch (err) {
       setBusy(false);
       if (err instanceof FieldError) setErrors({ [err.field]: err.message });
@@ -66,22 +73,11 @@ export default function AuthForm({ mode }) {
       </p>
       <form className="card" onSubmit={submit} noValidate>
         <h1>{signup ? 'Create your account' : 'Sign in'}</h1>
-        <p className="hint">{signup ? 'Choose the role that matches you on campus. Administrator accounts are created by an existing administrator.' : 'Use the email you registered with.'}</p>
+        <p className="hint">{signup ? 'Create a student account. Staff accounts are created by an administrator.' : 'Use the email you registered with.'}</p>
         {errors.form && (
           <div className="alert" role="alert">
             {errors.form}
           </div>
-        )}
-        {signup && (
-          <fieldset className="roles">
-            <legend>Role</legend>
-            {['student', 'staff'].map((r) => (
-              <label key={r}>
-                <input type="radio" name="role" value={r} checked={role === r} onChange={() => setRole(r)} />
-                {r}
-              </label>
-            ))}
-          </fieldset>
         )}
         {signup && (
           <Field id="name" label="Full name" error={errors.name}>

@@ -5,7 +5,7 @@ const ApiError = require('../utils/ApiError');
 const { CATEGORIES, PRIORITIES, STATUSES } = require('../utils/constants');
 const generateReferenceId = require('../utils/generateReferenceId');
 const { uploadFiles, destroyByUrls } = require('../utils/cloudinaryUpload');
-const { accessFor, loadIncidentById, sameId, timelineEntry } = require('../utils/incidentHelpers');
+const { accessFor, getReporterIds, loadIncidentById, ownsAnonymousIncident, sameId, timelineEntry } = require('../utils/incidentHelpers');
 const { getActiveAdminIds, notifyUsers } = require('../utils/notify');
 const { serializeIncident, serializeIncidents, serializeTracking } = require('../utils/serializers');
 const { asString, escapeRegex, isObjectIdString, parseBool, validationError } = require('../utils/validators');
@@ -67,6 +67,15 @@ const createIncident = asyncHandler(async (req, res) => {
   try {
     const { insertedId } = await collections.incidents().insertOne(doc);
     doc._id = insertedId;
+    if (anonymous) {
+      // The report stays anonymous: the owner link is kept in a separate collection that no admin or staff API ever reads.
+      try {
+        await collections.anonymousLinks().insertOne({ incidentId: insertedId, userId: req.user._id, createdAt: now });
+      } catch (linkErr) {
+        await collections.incidents().deleteOne({ _id: insertedId });
+        throw linkErr;
+      }
+    }
   } catch (err) {
     await destroyByUrls(attachments);
     throw err;
@@ -80,14 +89,13 @@ const createIncident = asyncHandler(async (req, res) => {
     title: 'New report needs review',
     message: `New ${category.toLowerCase()} report ${referenceId} needs review.`,
   }, { exclude: req.user._id });
-  if (!anonymous) {
-    await notifyUsers([req.user._id], {
-      ...base,
-      type: 'incident_received',
-      title: 'Report received',
-      message: `Report ${referenceId} received. Keep this reference ID to track it.`,
-    });
-  }
+  // Anonymous reporters get their own alerts too; admins and staff still never see who they are.
+  await notifyUsers([req.user._id], {
+    ...base,
+    type: 'incident_received',
+    title: 'Report received',
+    message: `Report ${referenceId} received. Keep this reference ID to track it.`,
+  });
 
   res.status(201).json({
     success: true,
@@ -193,8 +201,15 @@ async function runList(req, res, baseFilter, opts) {
 // GET /api/incidents  (administrator)
 const listIncidents = asyncHandler((req, res) => runList(req, res, {}, { allowAssignee: true }));
 
-// GET /api/incidents/my  — anonymous reports have reporterId null, so they can never appear here
-const getMyIncidents = asyncHandler((req, res) => runList(req, res, { reporterId: req.user._id }));
+// GET /api/incidents/my  — reports I filed, including my anonymous ones (found through the private owner link,
+// since the reports themselves have reporterId null). Only the signed-in user's own links are read.
+const getMyIncidents = asyncHandler(async (req, res) => {
+  const links = await collections.anonymousLinks().find({ userId: req.user._id }, { projection: { incidentId: 1 } }).toArray();
+  const mine = links.length
+    ? { $or: [{ reporterId: req.user._id }, { _id: { $in: links.map((l) => l.incidentId) } }] }
+    : { reporterId: req.user._id };
+  return runList(req, res, mine);
+});
 
 // GET /api/incidents/assigned
 const getAssignedIncidents = asyncHandler((req, res) => runList(req, res, { assignedTo: req.user._id }));
@@ -213,7 +228,7 @@ const getIncidentById = asyncHandler(async (req, res) => {
 const getIncidentByReference = asyncHandler(async (req, res) => {
   const incident = await collections.incidents().findOne({ referenceId: req.params.referenceId.toUpperCase() });
   if (!incident) throw new ApiError(404, 'Report not found.');
-  if (accessFor(req.user, incident).canView) {
+  if (accessFor(req.user, incident).canView || (await ownsAnonymousIncident(req.user, incident))) {
     return res.json({ success: true, incident: await serializeIncident(incident, req.user) });
   }
   if (incident.isAnonymous) return res.json({ success: true, incident: serializeTracking(incident) });
@@ -246,6 +261,7 @@ const updateStatus = asyncHandler(async (req, res) => {
 
   const now = new Date();
   const base = { incidentId: incident._id, referenceId: incident.referenceId };
+  const reporterIds = await getReporterIds(incident);
 
   if (changed && status === 'Resolved') {
     // Same code path as POST /responses with type "resolution".
@@ -271,7 +287,7 @@ const updateStatus = asyncHandler(async (req, res) => {
     const resolved = status === 'Resolved';
     const type = resolved ? 'resolution' : 'status_changed';
     const title = resolved ? 'Report resolved' : 'Report status updated';
-    await notifyUsers([incident.reporterId], {
+    await notifyUsers(reporterIds, {
       ...base, type, title,
       message: resolved ? `Report ${incident.referenceId} was resolved.` : `Report ${incident.referenceId} is now ${status}.`,
     }, { exclude: req.user._id });
@@ -280,7 +296,7 @@ const updateStatus = asyncHandler(async (req, res) => {
       message: `Report ${incident.referenceId} is now ${status}.`,
     }, { exclude: req.user._id });
   } else if (note && !isInternal) {
-    await notifyUsers([incident.reporterId, incident.assignedTo], {
+    await notifyUsers([...reporterIds, incident.assignedTo], {
       ...base, type: 'response', title: 'New update on a report', message: `New update on report ${incident.referenceId}.`,
     }, { exclude: req.user._id });
   } else if (note && isInternal) {
@@ -415,14 +431,16 @@ const deleteIncident = asyncHandler(async (req, res) => {
   const incident = await collections.incidents().findOne({ _id: id });
   if (!incident) throw new ApiError(404, 'That report no longer exists.');
 
+  const reporterIds = await getReporterIds(incident); // read before the owner link is removed below
   await collections.incidents().deleteOne({ _id: id });
   await Promise.all([
     collections.responses().deleteMany({ incidentId: id }),
     collections.notifications().deleteMany({ incidentId: id }),
+    collections.anonymousLinks().deleteMany({ incidentId: id }),
   ]);
   await destroyByUrls(incident.attachments || []);
 
-  await notifyUsers([incident.reporterId], {
+  await notifyUsers(reporterIds, {
     incidentId: id,
     referenceId: incident.referenceId,
     type: 'incident_removed',
