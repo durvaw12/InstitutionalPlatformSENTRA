@@ -1,4 +1,5 @@
 const ApiError = require('./ApiError');
+const { canonicalDepartment } = require('./constants');
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const OBJECT_ID_RE = /^[0-9a-fA-F]{24}$/;
@@ -38,7 +39,7 @@ function validationError(errors) {
  * Validates user fields shared by register, admin create, and profile update.
  * `require` lists fields that must be present; other fields are validated only when supplied.
  */
-function validateUserFields(input, { role, require = [] } = {}) {
+function validateUserFields(input, { role, require = [], enforceDepartment = false } = {}) {
   const errors = {};
   const clean = {};
   const need = (k) => require.includes(k);
@@ -64,6 +65,12 @@ function validateUserFields(input, { role, require = [] } = {}) {
     if (role !== 'administrator' && dep.length < 2) errors.department = 'Enter the department.';
     else if (dep.length > 100) errors.department = 'Keep the department under 100 characters.';
     clean.department = dep || null;
+    // Staff are matched to incident categories by department, so it must be one of the listed departments.
+    if (enforceDepartment && role === 'staff' && !errors.department) {
+      const listed = canonicalDepartment(dep);
+      if (!listed) errors.department = 'Choose one of the listed departments.';
+      else clean.department = listed;
+    }
   }
   if (supplied('phone')) {
     const phone = asString(input.phone);

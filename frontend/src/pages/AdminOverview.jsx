@@ -51,7 +51,7 @@ export default function AdminOverview() {
         ))}
         <Link className="stat" to="/app/admin/incidents?assignee=none&open=1">
           <b>{openUnassigned}</b>
-          <span>Open and unassigned</span>
+          <span>Waiting for a staff member</span>
         </Link>
         <Link className="stat" to="/app/admin/incidents?priority=Critical&open=1">
           <b>{criticalOpen}</b>

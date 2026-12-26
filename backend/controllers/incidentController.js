@@ -2,7 +2,8 @@ const { ObjectId } = require('mongodb');
 const { collections } = require('../config/db');
 const asyncHandler = require('../utils/asyncHandler');
 const ApiError = require('../utils/ApiError');
-const { CATEGORIES, PRIORITIES, STATUSES } = require('../utils/constants');
+const { CATEGORIES, PRIORITIES, STATUSES, canonicalDepartment, departmentFor } = require('../utils/constants');
+const { chooseHandler, routeIncident, routedText } = require('../utils/autoAssign');
 const generateReferenceId = require('../utils/generateReferenceId');
 const { uploadFiles, destroyByUrls } = require('../utils/cloudinaryUpload');
 const { accessFor, getReporterIds, loadIncidentById, ownsAnonymousIncident, sameId, timelineEntry } = require('../utils/incidentHelpers');
@@ -43,6 +44,8 @@ const createIncident = asyncHandler(async (req, res) => {
   const now = new Date();
   const referenceId = await generateReferenceId();
   const submitter = anonymous ? { _id: null, name: 'Anonymous reporter' } : req.user;
+  // Automatic assignment: category -> department -> least busy active staff member (never the reporter themselves).
+  const { department, handler } = await chooseHandler(category, [req.user._id]);
   const doc = {
     referenceId,
     // Anonymous: the reporter's id is never written to the database.
@@ -54,11 +57,14 @@ const createIncident = asyncHandler(async (req, res) => {
     occurredAt,
     priority: 'Medium',
     status: 'Pending',
-    assignedTo: null,
-    assignedDepartment: null,
-    assignedBy: null,
+    assignedTo: handler ? handler._id : null,
+    assignedDepartment: department,
+    assignedBy: null, // null = assigned by the system, not by a person
     attachments,
-    timeline: [timelineEntry(submitter, 'Report submitted', { status: 'Pending' })],
+    timeline: [
+      timelineEntry(submitter, 'Report submitted', { status: 'Pending' }),
+      timelineEntry(null, routedText(handler, department), { internal: true }),
+    ],
     resolvedAt: null,
     createdAt: now,
     updatedAt: now,
@@ -82,13 +88,23 @@ const createIncident = asyncHandler(async (req, res) => {
   }
 
   const base = { incidentId: doc._id, referenceId };
-  const adminIds = await getActiveAdminIds();
-  await notifyUsers(adminIds, {
-    ...base,
-    type: 'incident_created',
-    title: 'New report needs review',
-    message: `New ${category.toLowerCase()} report ${referenceId} needs review.`,
-  }, { exclude: req.user._id });
+  if (handler) {
+    await notifyUsers([handler._id], {
+      ...base,
+      type: 'assigned',
+      title: 'New case assigned to you',
+      message: `Report ${referenceId} (${category}) was assigned to you.`,
+    });
+  } else {
+    // Nobody to route it to: this is the only case where an administrator has to step in.
+    const adminIds = await getActiveAdminIds();
+    await notifyUsers(adminIds, {
+      ...base,
+      type: 'incident_created',
+      title: 'Report is waiting for a handler',
+      message: `Report ${referenceId} (${category}) has no available staff in ${department}. Add or reactivate a staff member for it.`,
+    }, { exclude: req.user._id });
+  }
   // Anonymous reporters get their own alerts too; admins and staff still never see who they are.
   await notifyUsers([req.user._id], {
     ...base,
@@ -309,7 +325,7 @@ const updateStatus = asyncHandler(async (req, res) => {
   res.json({ success: true, incident: await serializeIncident(updated, req.user) });
 });
 
-// PATCH /api/incidents/:id/assignment   (administrator)
+// PATCH /api/incidents/:id/assignment   (administrator) — fallback only: works on reports that are still unassigned
 // { assignedTo?: userId|null, assignedDepartment?: string|null }
 // Assigning a person defaults the department to theirs. Sending only assignedDepartment routes the report to a
 // department without naming a person. assignedTo: null removes the assignment (and clears the department unless one is sent).
@@ -321,6 +337,10 @@ const updateAssignment = asyncHandler(async (req, res) => {
 
   if (!hasAssignee && !hasDept) throw new ApiError(400, 'Send assignedTo and/or assignedDepartment.');
   if (incident.status === 'Resolved') throw new ApiError(400, 'Resolved reports cannot be reassigned.');
+  // Reports are routed automatically. A person may only be named by hand when the report is still waiting for a handler.
+  if (incident.assignedTo) {
+    throw new ApiError(409, 'This report was assigned automatically. Only reports still waiting for a handler can be assigned by hand.');
+  }
 
   let nextAssignee = incident.assignedTo ?? null;
   let assigneeDoc = null;
@@ -421,6 +441,17 @@ const updateDetails = asyncHandler(async (req, res) => {
 
   set.updatedAt = new Date();
   await collections.incidents().updateOne({ _id: incident._id }, { $set: set, $push: { timeline: { $each: entries } } });
+
+  // A new category can belong to another department. Move the report to that department's staff automatically.
+  if (set.category && incident.status !== 'Resolved') {
+    const nextDept = departmentFor(set.category);
+    const current = incident.assignedTo
+      ? await collections.users().findOne({ _id: incident.assignedTo }, { projection: { department: 1 } })
+      : null;
+    if (!current || canonicalDepartment(current.department) !== nextDept) {
+      await routeIncident({ ...incident, category: set.category }, { note: `Category changed to ${set.category}` });
+    }
+  }
   const updated = await collections.incidents().findOne({ _id: incident._id });
   res.json({ success: true, incident: await serializeIncident(updated, req.user) });
 });

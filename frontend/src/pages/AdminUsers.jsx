@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Trash2, UserPlus } from 'lucide-react';
 import { deleteUser, updateUser, useSession } from '../store/AppStore';
+import { DEPARTMENTS } from '../store/constants';
 import { Button, Empty, fmt, toast, useTitle } from '../components/ui';
 import AddUserModal from '../components/AddUserModal';
 import '../styles/adminDashboard.css';
@@ -94,7 +95,25 @@ export default function AdminUsers() {
                       </span>
                     </td>
                     <td data-label="Email">{u.email}</td>
-                    <td data-label="Department">{u.department || '—'}</td>
+                    <td data-label="Department">
+                      {u.role === 'staff' ? (
+                        <select
+                          aria-label={`Department for ${u.name}`}
+                          value={u.department}
+                          disabled={busy === u.id}
+                          onChange={(e) => change(u.id, { department: e.target.value })}
+                        >
+                          {!DEPARTMENTS.includes(u.department) && (
+                            <option value={u.department}>{u.department ? `${u.department} (not a routing department)` : 'Choose a department'}</option>
+                          )}
+                          {DEPARTMENTS.map((d) => (
+                            <option key={d}>{d}</option>
+                          ))}
+                        </select>
+                      ) : (
+                        u.department || '—'
+                      )}
+                    </td>
                     <td data-label="Role">
                       <select
                         aria-label={`Role for ${u.name}`}

@@ -1,10 +1,12 @@
 import { useState } from 'react';
-import { CATEGORIES, PRIORITIES, STATUSES } from '../store/constants';
+import { CATEGORIES, PRIORITIES, STATUSES, departmentFor } from '../store/constants';
 import { FieldError, manageReport } from '../store/AppStore';
 import { Button, Field, toast } from './ui';
 
 export default function ManagePanel({ report, me, handlers }) {
   const admin = me.role === 'administrator';
+  // Reports are assigned automatically. An administrator can only pick a person when nobody was available.
+  const waiting = !report.assigneeId && report.status !== 'Resolved';
   const [status, setStatus] = useState(report.status);
   const [priority, setPriority] = useState(report.priority);
   const [category, setCategory] = useState(report.category);
@@ -20,7 +22,7 @@ export default function ManagePanel({ report, me, handlers }) {
     if (admin) {
       if (priority !== report.priority) c.priority = priority;
       if (category !== report.category) c.category = category;
-      if (assignee !== (report.assigneeId ?? '')) c.assigneeId = assignee || null;
+      if (waiting && assignee !== '') c.assigneeId = assignee;
     }
     setBusy(true);
     setError('');
@@ -69,19 +71,31 @@ export default function ManagePanel({ report, me, handlers }) {
               </select>
             )}
           </Field>
-          <Field id="m-as" label="Assigned to">
-            {(p) => (
-              <select {...p} value={assignee} onChange={(e) => setAssignee(e.target.value)}>
-                <option value="">Unassigned</option>
-                {handlers.map((u) => (
-                  <option key={u.id} value={u.id} title={u.email}>
-                    {u.name}
-                    {u.department ? ` – ${u.department}` : ''}
-                  </option>
-                ))}
-              </select>
-            )}
-          </Field>
+          {waiting ? (
+            <Field
+              id="m-as"
+              label="Assign a handler"
+              hint={`No staff member was available in ${departmentFor(report.category)}. Add one under Users and this report is assigned automatically, or pick someone now.`}
+            >
+              {(p) => (
+                <select {...p} value={assignee} onChange={(e) => setAssignee(e.target.value)}>
+                  <option value="">Waiting for staff</option>
+                  {handlers.map((u) => (
+                    <option key={u.id} value={u.id} title={u.email}>
+                      {u.name}
+                      {u.department ? ` – ${u.department}` : ''}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </Field>
+          ) : (
+            <p className="hint">
+              {report.assigneeName
+                ? `Assigned automatically to ${report.assigneeName}${report.department ? ` (${report.department})` : ''}.`
+                : 'This report is closed.'}
+            </p>
+          )}
         </>
       )}
       <Field

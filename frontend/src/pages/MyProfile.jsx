@@ -53,8 +53,19 @@ function DetailsForm({ me }) {
         {(p) => <input {...p} autoComplete="name" value={f.name} onChange={set('name')} />}
       </Field>
       <div className="row">
-        <Field id="pf-dept" label={admin ? 'Department (optional)' : 'Department'} error={errors.department}>
-          {(p) => <input {...p} value={f.department} onChange={set('department')} />}
+        <Field
+          id="pf-dept"
+          label={admin ? 'Department (optional)' : 'Department'}
+          error={errors.department}
+          hint={me.role === 'staff' ? 'Set by an administrator. It decides which reports are assigned to you.' : undefined}
+        >
+          {(p) =>
+            me.role === 'staff' ? (
+              <input {...p} value={f.department} disabled readOnly />
+            ) : (
+              <input {...p} value={f.department} onChange={set('department')} />
+            )
+          }
         </Field>
         <Field id="pf-phone" label="Phone number (optional)" error={errors.phone}>
           {(p) => <input {...p} type="tel" autoComplete="tel" placeholder={DUMMY_MOBILE} value={f.phone} onChange={set('phone')} />}

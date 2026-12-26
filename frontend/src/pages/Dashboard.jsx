@@ -12,8 +12,8 @@ export default function Dashboard() {
   const mine = scopeReports(db, me, 'mine');
   const assigned = scopeReports(db, me, 'assigned');
   const count = (rs, s) => rs.filter((r) => r.status === s).length;
-  const showAssigned = me.role === 'staff' && assigned.length > 0;
-  const recent = (showAssigned ? assigned : mine)
+  // Cases assigned to a staff member live under "Assigned to me"; this page only lists the reports they filed themselves.
+  const recent = mine
     .slice()
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
     .slice(0, 6);
@@ -50,7 +50,7 @@ export default function Dashboard() {
       </div>
 
       <section>
-        <h2>{showAssigned ? 'Your assigned cases' : 'Your recent reports'}</h2>
+        <h2>Your recent reports</h2>
         {recent.length ? (
           <RecentTable rows={recent} />
         ) : (

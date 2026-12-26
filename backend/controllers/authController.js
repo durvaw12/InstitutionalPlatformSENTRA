@@ -77,8 +77,10 @@ const me = asyncHandler(async (req, res) => {
 // PATCH /api/auth/profile  { name?, department?, phone? }
 const updateProfile = asyncHandler(async (req, res) => {
   const body = req.body || {};
+  // A staff member's department decides which reports they receive, so only an administrator can change it.
+  const department = req.user.role === 'staff' ? undefined : body.department;
   const { errors, clean } = validateUserFields(
-    { name: body.name, department: body.department, phone: body.phone },
+    { name: body.name, department, phone: body.phone },
     { role: req.user.role },
   );
   if (Object.keys(errors).length) throw validationError(errors);

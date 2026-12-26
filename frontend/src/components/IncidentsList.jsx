@@ -7,8 +7,8 @@ import { Button, Empty, Modal, PriorityBadge, StatusBadge, fmt, toast, useTitle 
 import '../styles/adminDashboard.css';
 const COPY = {
   mine: { title: 'My reports', sub: 'Everything you have filed, with live status.' },
-  assigned: { title: 'Assigned to me', sub: 'Cases you are responsible for.' },
-  all: { title: 'All incidents', sub: 'Review, categorise, and assign every report.' },
+  assigned: { title: 'Assigned to me', sub: 'Cases assigned to you automatically, based on your department.' },
+  all: { title: 'All incidents', sub: 'Monitor every report. Reports are assigned automatically to staff by category.' },
 };
 export default function IncidentsList({ scope }) {
   const { db, me } = useSession();
@@ -207,7 +207,7 @@ export default function IncidentsList({ scope }) {
           ) : scope === 'mine' ? (
             <Link to="/app/report/new">File a report</Link>
           ) : scope === 'assigned' ? (
-            'An administrator can assign cases to you.'
+            'New reports in your department are assigned to you automatically.'
           ) : (
             'New reports will appear here.'
           )}
@@ -233,7 +233,17 @@ export default function IncidentsList({ scope }) {
               {rows.map((r) => (
                 <tr key={r.id}>
                   <td data-label="Reference">
-                    <Link to={scope === 'all' ? `/app/admin/incidents/${r.id}` : `/app/reports/${r.id}`}>{r.id}</Link>
+                    <Link
+                      to={
+                        scope === 'all'
+                          ? `/app/admin/incidents/${r.id}`
+                          : scope === 'assigned'
+                            ? `/app/track?id=${encodeURIComponent(r.id)}`
+                            : `/app/reports/${r.id}`
+                      }
+                    >
+                      {r.id}
+                    </Link>
                   </td>
                   <td data-label="Category">{r.category}</td>
                   <td data-label="Location">{r.location}</td>
@@ -262,7 +272,7 @@ export default function IncidentsList({ scope }) {
                       {r.anonymous ? <span className="hint">—</span> : (counts.byUser[db.owners[r.id]] ?? 0)}
                     </td>
                   )}
-                  <td data-label="Assigned to">{r.assigneeName ?? <span className="hint">Unassigned</span>}</td>
+                  <td data-label="Assigned to">{r.assigneeName ?? <span className="hint">Waiting for staff</span>}</td>
                   <td data-label="Updated">{fmt(r.updatedAt)}</td>
                   {isAll && (
                     <td data-label="Actions">

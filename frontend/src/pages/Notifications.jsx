@@ -1,5 +1,5 @@
 import { useNavigate } from 'react-router-dom';
-import { markRead, useSession } from '../store/AppStore';
+import { isOwner, markRead, useSession } from '../store/AppStore';
 import { Button, Empty, fmt, useTitle } from '../components/ui';
 import '../styles/dashboard.css';
 export default function Notifications() {
@@ -31,7 +31,8 @@ export default function Notifications() {
             onClick={() => {
               markRead([n.id]);
               const r = n.reportId && db.reports.find((x) => x.id === n.reportId);
-              if (r) nav(`/app/reports/${r.id}`);
+              // Cases assigned to a staff member open in "Track a report"; their own reports open in "My reports".
+              if (r) nav(me.role === 'staff' && !isOwner(db, me, r) ? `/app/track?id=${encodeURIComponent(r.id)}` : `/app/reports/${r.id}`);
             }}
           >
             <span style={{ flex: 1 }}>{n.text}</span>

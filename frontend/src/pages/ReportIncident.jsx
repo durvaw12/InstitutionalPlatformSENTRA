@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Paperclip, X } from 'lucide-react';
-import { CATEGORIES } from '../store/constants';
+import { CATEGORIES, departmentFor } from '../store/constants';
 import { submitReport } from '../store/AppStore';
 import { Button, Field, toast, useTitle } from '../components/ui';
 const MAX_BYTES = 1024 * 1024;
@@ -60,7 +60,12 @@ export default function ReportIncident() {
       </div>
       <form className="card" onSubmit={submit} noValidate style={{ maxWidth: 720 }}>
         <div className="row">
-          <Field id="category" label="Category" error={errors.category}>
+          <Field
+            id="category"
+            label="Category"
+            error={errors.category}
+            hint={f.category ? `Goes automatically to: ${departmentFor(f.category)}` : undefined}
+          >
             {(p) => (
               <select {...p} value={f.category} onChange={set('category')}>
                 <option value="">Select a category</option>

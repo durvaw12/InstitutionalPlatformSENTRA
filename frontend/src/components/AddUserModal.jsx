@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { FieldError, createUser } from '../store/AppStore';
+import { DEPARTMENTS } from '../store/constants';
 import { Button, Field, Modal, toast } from './ui';
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const EMPTY = { name: '', email: '', password: '', department: '' };
@@ -13,7 +14,8 @@ function AddUserForm({ onDone }) {
     const e = {};
     if (f.name.trim().length < 2) e.name = 'Enter the full name.';
     if (!EMAIL.test(f.email.trim())) e.email = 'Enter a valid email address.';
-    if (role !== 'administrator' && f.department.trim().length < 2) e.department = 'Enter the department.';
+    if (role === 'staff' && !DEPARTMENTS.includes(f.department)) e.department = 'Choose the department this staff member handles.';
+    else if (role !== 'administrator' && f.department.trim().length < 2) e.department = 'Enter the department.';
     if (f.password.length < 8 || !/\d/.test(f.password) || !/[a-zA-Z]/.test(f.password))
       e.password = 'Use at least 8 characters, with letters and a number.';
     return e;
@@ -57,10 +59,24 @@ function AddUserForm({ onDone }) {
             </select>
           )}
         </Field>
-        <Field id="nu-dept" label={role === 'administrator' ? 'Department (optional)' : 'Department'} error={errors.department}>
-          {(p) => (
-            <input {...p} autoComplete="off" placeholder="e.g. IT Services" value={f.department} onChange={set('department')} />
-          )}
+        <Field
+          id="nu-dept"
+          label={role === 'administrator' ? 'Department (optional)' : 'Department'}
+          error={errors.department}
+          hint={role === 'staff' ? 'Reports in this department\'s categories are assigned to this person automatically.' : undefined}
+        >
+          {(p) =>
+            role === 'staff' ? (
+              <select {...p} value={f.department} onChange={set('department')}>
+                <option value="">Choose a department</option>
+                {DEPARTMENTS.map((d) => (
+                  <option key={d}>{d}</option>
+                ))}
+              </select>
+            ) : (
+              <input {...p} autoComplete="off" placeholder="e.g. Computer Engineering" value={f.department} onChange={set('department')} />
+            )
+          }
         </Field>
       </div>
       <Field

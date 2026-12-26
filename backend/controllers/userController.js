@@ -3,7 +3,8 @@ const { ObjectId } = require('mongodb');
 const { collections } = require('../config/db');
 const asyncHandler = require('../utils/asyncHandler');
 const ApiError = require('../utils/ApiError');
-const { ROLES } = require('../utils/constants');
+const { ROLES, canonicalDepartment } = require('../utils/constants');
+const { assignWaiting, releaseOpenCases } = require('../utils/autoAssign');
 const { timelineEntry, sameId } = require('../utils/incidentHelpers');
 const { publicUser } = require('../utils/serializers');
 const {
@@ -29,8 +30,12 @@ async function openCaseCounts(userIds) {
   return new Map(rows.map((r) => [String(r._id), r.count]));
 }
 
-/** Clears the assignment on every incident held by `userId` and records it on the internal timeline. */
+/**
+ * Called when someone stops being a staff member (demoted, deleted). Their OPEN cases are routed to other staff of the
+ * right department automatically; their finished (Resolved) cases simply lose the assignee, as before.
+ */
 async function unassignIncidentsOf(userId, actor, reason) {
+  await releaseOpenCases(userId, { reason });
   const result = await collections.incidents().updateMany(
     { assignedTo: userId },
     {
@@ -102,7 +107,11 @@ const createUser = asyncHandler(async (req, res) => {
   const role = asString(body.role).toLowerCase() || 'student';
   if (!ROLES.includes(role)) throw new ApiError(400, 'Choose student, staff or administrator.', { field: 'role' });
 
-  const { errors, clean } = validateUserFields(body, { role, require: ['name', 'email', 'password', 'department'] });
+  const { errors, clean } = validateUserFields(body, {
+    role,
+    require: ['name', 'email', 'password', 'department'],
+    enforceDepartment: true,
+  });
   if (Object.keys(errors).length) throw validationError(errors);
 
   const users = collections.users();
@@ -123,6 +132,8 @@ const createUser = asyncHandler(async (req, res) => {
     updatedAt: now,
   };
   const { insertedId } = await users.insertOne(doc);
+  // A new staff member immediately takes over any reports of their department that were waiting for a handler.
+  if (role === 'staff') await assignWaiting(clean.department);
   res.status(201).json({ success: true, user: publicUser({ ...doc, _id: insertedId }) });
 });
 
@@ -148,10 +159,14 @@ const updateUser = asyncHandler(async (req, res) => {
 
   const { errors, clean } = validateUserFields(
     { name: body.name, department: body.department, phone: body.phone },
-    { role: nextRole },
+    { role: nextRole, enforceDepartment: true },
   );
   if (Object.keys(errors).length) throw validationError(errors);
   Object.assign(set, clean);
+  // Every staff member needs a listed department, because it decides which reports they receive.
+  if (nextRole === 'staff' && !canonicalDepartment(set.department ?? target.department)) {
+    throw validationError({ department: 'Choose a department for this staff member.' });
+  }
 
   if (!Object.keys(set).length) throw new ApiError(400, 'There are no changes to save.');
   set.updatedAt = new Date();
@@ -160,9 +175,15 @@ const updateUser = asyncHandler(async (req, res) => {
     .users()
     .findOneAndUpdate({ _id: id }, { $set: set }, { returnDocument: 'after', projection: { passwordHash: 0 } });
 
-  // A student cannot handle cases, so release anything assigned to someone demoted to student.
-  if (set.role === 'student') {
-    await unassignIncidentsOf(id, req.user, `Unassigned: ${target.name} is no longer staff`);
+  // Someone who stops being staff cannot keep cases: they are re-routed to other staff of the right department.
+  if (set.role && target.role === 'staff' && set.role !== 'staff') {
+    await unassignIncidentsOf(id, req.user, `${target.name} is no longer staff`);
+  }
+  // Staff whose department changed hand over the cases that belong to the old department, and pick up waiting ones.
+  if (nextRole === 'staff') {
+    const dept = canonicalDepartment(updated.department);
+    if (target.role === 'staff' && set.department) await releaseOpenCases(id, { reason: `${target.name} moved to ${dept}`, keepDepartment: dept });
+    await assignWaiting(dept);
   }
   res.json({ success: true, user: publicUser(updated) });
 });
@@ -182,6 +203,11 @@ const setUserStatus = asyncHandler(async (req, res) => {
       { returnDocument: 'after', projection: { passwordHash: 0 } },
     );
   if (!updated) throw new ApiError(404, 'User not found.');
+  if (updated.role === 'staff') {
+    // Deactivated: open cases move to colleagues. Reactivated: waiting cases of the department are picked up again.
+    if (!isActive) await releaseOpenCases(id, { reason: `${updated.name}'s account was deactivated` });
+    else await assignWaiting(canonicalDepartment(updated.department));
+  }
   res.json({ success: true, user: publicUser(updated) });
 });
 

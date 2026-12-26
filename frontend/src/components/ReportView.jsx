@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { Paperclip } from 'lucide-react';
+import { departmentFor } from '../store/constants';
 import { canManage, loadReport, reportDepartment, reporterLabel, reporterRole, useSession, visibleTimeline } from '../store/AppStore';
 import PdfButton from './PdfButton';
 import ManagePanel from './ManagePanel';
@@ -51,9 +52,9 @@ export default function ReportView({ report }) {
                 )}
               </dd>
               <dt>Handled by</dt>
-              <dd>{report.assigneeName ?? 'Not assigned yet'}</dd>
+              <dd>{report.assigneeName ?? `Waiting for a staff member in ${departmentFor(report.category)}`}</dd>
               <dt>Department</dt>
-              <dd>{report.assigneeId ? department || 'Not specified' : 'Not assigned yet'}</dd>
+              <dd>{report.assigneeId ? department || departmentFor(report.category) : departmentFor(report.category)}</dd>
               <dt>Description</dt>
               <dd style={{ whiteSpace: 'pre-wrap' }}>{report.description}</dd>
               {report.attachment && (

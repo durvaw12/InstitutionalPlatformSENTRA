@@ -159,7 +159,9 @@ function fileInfo(url) {
   const name = decodeURIComponent(String(url).split('?')[0].split('/').pop() || 'attachment');
   const ext = name.split('.').pop().toLowerCase();
   const type = ext === 'pdf' ? 'application/pdf' : ext === 'png' ? 'image/png' : ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : 'application/octet-stream';
-  return { name, type, size: 0, dataUrl: url };
+  // Files saved by this backend come back as /api/files/...; point them at the API address the app uses.
+  const link = String(url).startsWith('/api/') ? (import.meta.env?.VITE_API_URL || '/api').replace(/\/$/, '') + String(url).slice(4) : url;
+  return { name, type, size: 0, dataUrl: link };
 }
 
 const adaptTimeline = (e) => ({ id: String(e._id), at: e.at, actor: e.actor, text: e.text, status: e.status, internal: !!e.internal });
@@ -486,6 +488,7 @@ export async function updateUser(id, patch) {
   try {
     const body = {};
     if ('role' in patch) body.role = patch.role;
+    if ('department' in patch) body.department = patch.department;
     if (Object.keys(body).length) await api(`/users/${id}`, { method: 'PATCH', body });
     if ('active' in patch) await api(`/users/${id}/status`, { method: 'PATCH', body: { isActive: patch.active } });
   } finally {
